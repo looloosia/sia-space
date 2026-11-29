@@ -1,102 +1,115 @@
 (() => {
 "use strict";
-const $ = id => document.getElementById(id);
-const panel = $("visitorStatsPanel");
-const button = $("reloadVisitorStats");
-const status = $("visitorStatsStatus");
-const summary = $("visitorStatsSummary");
-const list = $("visitorStatsList");
-if(!panel || !button || !status || !summary || !list)return;
-
+const $=id=>document.getElementById(id);
+const panel=$("visitorStatsPanel"),button=$("reloadVisitorStats"),status=$("visitorStatsStatus");
+const overview=$("visitorStatsOverview"),historical=$("visitorLegacySummary");
+const guest={tab:$("visitorGuestTab"),panel:$("visitorGuestPanel"),summary:$("visitorStatsSummary"),list:$("visitorStatsList")};
+const member={tab:$("visitorMemberTab"),panel:$("visitorMemberPanel"),summary:$("visitorMemberSummary"),list:$("visitorMemberList")};
+if(!panel||!button||!status||!overview||!historical||Object.values(guest).some(x=>!x)||Object.values(member).some(x=>!x))return;
 let generation=0;
-function tag(name,css,text){
- const el=document.createElement(name);
- if(css)el.className=css;
- if(text!==undefined)el.textContent=String(text);
- return el;
+const isAdmin=()=>Boolean(window.SIA_IDENTITY?.admin),fmt=n=>Number(n||0).toLocaleString("ko-KR");
+function el(tag,cls,text){
+ const e=document.createElement(tag);if(cls)e.className=cls;
+ if(text!==undefined)e.textContent=String(text);return e;
 }
-function number(value){
- return Number(value||0).toLocaleString("ko-KR");
-}
-function isAdmin(){
- return Boolean(window.SIA_IDENTITY?.admin);
-}
-function reset(){
- generation++;
- list.replaceChildren();
- summary.replaceChildren();
- status.textContent="관리자 로그인 후 확인할 수 있습니다.";
-}
-function metric(title,value){
- const box=tag("div","visitor-stat-metric");
- box.append(tag("span","visitor-stat-metric-label",title));
- box.append(tag("strong","visitor-stat-metric-value",number(value)));
+function metric(label,count){
+ const box=el("div","visitor-stat-metric");
+ box.append(el("span","visitor-stat-metric-label",label),el("strong","visitor-stat-metric-value",fmt(count)));
  return box;
 }
-function visitorRow(record){
- const card=tag("div","visitor-stat-row");
- const first=tag("div","visitor-stat-identity");
- const identifier=tag("strong","","익명 브라우저 #"+String(record.visitor_key||"").slice(0,8).toUpperCase());
- first.append(identifier);
- first.append(tag("span","","처음 방문: "+String(record.first_seen||"-")));
- const sessions=tag("div","visitor-stat-cell");
- sessions.append(tag("span","visitor-stat-cell-label","방문 횟수"));
- sessions.append(tag("strong","",number(record.visit_sessions)+"회"));
- const days=tag("div","visitor-stat-cell");
- days.append(tag("span","visitor-stat-cell-label","방문 일수"));
- days.append(tag("strong","",number(record.visit_days)+"일"));
- const latest=tag("div","visitor-stat-cell");
- latest.append(tag("span","visitor-stat-cell-label","최근 방문"));
- latest.append(tag("strong","",String(record.last_seen||"-")));
- card.append(first,sessions,days,latest);
- return card;
+function cell(label,text){
+ const box=el("div","visitor-stat-cell");
+ box.append(el("span","visitor-stat-cell-label",label),el("strong","",text));
+ return box;
+}
+function row(data,type,profiles){
+ const r=el("div","visitor-stat-row"),identity=el("div","visitor-stat-identity");
+ if(type==="member"){
+  const profile=profiles.get(data.member_id)||{};
+  identity.append(el("strong","",profile.display_name||"회원"));
+  const role=profile.is_admin?"관리자":(profile.member_level?profile.member_level+"등급 회원":"회원");
+  identity.append(el("span","",role+" · 계정 #"+String(data.member_id).slice(0,8)));
+ }else{
+  identity.append(el("strong","","익명 브라우저 #"+String(data.visitor_key).slice(0,8).toUpperCase()));
+ }
+ identity.append(el("span","","최초 방문 "+String(data.first_seen||"-")));
+ r.append(identity,cell("방문 횟수",fmt(data.visit_sessions)+"회"),
+  cell("방문 일수",fmt(data.visit_days)+"일"),cell("최근 방문",String(data.last_seen||"-")));
+ return r;
+}
+function selectTab(name){
+ for(const [key,t] of Object.entries({guest,member})){
+  const active=key===name;
+  t.panel.hidden=!active;t.tab.classList.toggle("active",active);
+  t.tab.setAttribute("aria-selected",String(active));
+  t.tab.tabIndex=active?0:-1;
+ }
+}
+function clear(){
+ generation++;button.disabled=false;
+ for(const t of [guest,member]){t.summary.replaceChildren();t.list.replaceChildren();}
+ overview.replaceChildren();
+ historical.textContent="관리자 로그인 후 확인할 수 있습니다.";
+ status.textContent="관리자 로그인 후 확인할 수 있습니다.";
+}
+function renderGroup(target,rows,profiles,label){
+ const days=rows.reduce((sum,r)=>sum+Number(r.visit_days||0),0);
+ const visits=rows.reduce((sum,r)=>sum+Number(r.visit_sessions||0),0);
+ target.summary.replaceChildren(metric(label,rows.length),metric("방문 일수 합계",days),metric("방문 횟수 합계",visits));
+ target.list.replaceChildren();
+ if(!rows.length)target.list.append(el("p","visitor-stats-empty","해당 유형의 새 방문 기록이 아직 없습니다."));
+ else for(const record of rows)target.list.append(row(record,target===member?"member":"guest",profiles));
 }
 async function refresh(){
- if(!isAdmin()){
-  reset();
-  return;
- }
+ if(!isAdmin()){clear();return;}
  const client=window.SIA_SUPABASE;
- if(!client){
-  status.textContent="방문자 통계를 불러오려면 Supabase 연결이 필요합니다.";
-  return;
- }
- const ticket=++generation;
- button.disabled=true;
- status.textContent="익명 방문자 통계를 조회하는 중입니다…";
+ if(!client){status.textContent="서버 연결이 없어 통계를 조회할 수 없습니다.";return;}
+ const id=++generation;button.disabled=true;
+ status.textContent="회원·비회원 방문 통계를 확인하는 중입니다…";
  try{
-  // The database allows SELECT only if this session is a site administrator.
-  const {data,error}=await client.from("site_visitor_stats")
-   .select("visitor_key,first_seen,last_seen,visit_days,visit_sessions,updated_at")
-   .order("updated_at",{ascending:false}).limit(200);
-  if(ticket!==generation||!isAdmin())return;
-  if(error)throw error;
-  const rows=Array.isArray(data)?data:[];
-  const days=rows.reduce((sum,row)=>sum+Number(row.visit_days||0),0);
-  const sessions=rows.reduce((sum,row)=>sum+Number(row.visit_sessions||0),0);
-  summary.replaceChildren(
-   metric("확인된 익명 브라우저",rows.length),
-   metric("연결된 방문 일수",days),
-   metric("방문 횟수 (기능 도입 후)",sessions)
+  const [members,guests,profiles,legacy]=await Promise.all([
+   client.from("site_member_visit_stats")
+    .select("member_id,first_seen,last_seen,visit_days,visit_sessions,updated_at")
+    .order("updated_at",{ascending:false}).limit(200),
+   client.from("site_visitor_stats")
+    .select("visitor_key,first_seen,last_seen,visit_days,visit_sessions,guest_confirmed,updated_at")
+    .order("updated_at",{ascending:false}).limit(200),
+   client.from("member_profiles").select("id,display_name,member_level,is_admin").limit(500),
+   client.from("site_visit_legacy_summary")
+    .select("first_day,last_day,unclassified_daily_visits").eq("id",1).maybeSingle()
+  ]);
+  if(id!==generation||!isAdmin())return;
+  if(members.error)throw Error("회원 통계: "+members.error.message);
+  if(guests.error)throw Error("비회원 통계: "+guests.error.message);
+  const membersAll=members.data||[],guestAll=guests.data||[];
+  const verifiedGuests=guestAll.filter(x=>x.guest_confirmed===true);
+  const unknown=guestAll.length-verifiedGuests.length;
+  const names=new Map((profiles.data||[]).map(x=>[x.id,x]));
+  overview.replaceChildren(metric("회원 방문 계정",membersAll.length),metric("비회원 방문 브라우저",verifiedGuests.length));
+  renderGroup(member,membersAll,names,"로그인 회원");
+  renderGroup(guest,verifiedGuests,names,"익명 브라우저");
+  historical.replaceChildren(
+   el("strong","","과거 방문 기록 (로그인 여부 미분류)"),
+   el("p","","기존 "+fmt(legacy.data?.unclassified_daily_visits||0)+"건 ("+
+    String(legacy.data?.first_day||"-")+" ~ "+String(legacy.data?.last_day||"-")+
+    ")은 당시 로그인 상태를 수집하지 않아 회원·비회원으로 분리할 수 없습니다."),
+   el("p","",unknown?"기존 방식으로 연결된 브라우저 "+fmt(unknown)+"개도 회원 여부가 확인되지 않아 별도 보관합니다.":"기존 브라우저가 다시 방문하면 일부 과거 방문 날짜를 연결할 수 있습니다."),
+   el("p","","과거 기록과 신규 방문 통계는 중복될 수 있으므로 단순 합산하지 않습니다.")
   );
-  list.replaceChildren();
-  if(!rows.length){
-   list.append(tag("p","visitor-stats-empty",
-    "아직 식별된 익명 브라우저가 없습니다. 방문자가 다시 접속하면 이곳에 표시됩니다."));
-  }else{
-   for(const row of rows)list.append(visitorRow(row));
-  }
-  status.textContent="통계를 갱신했습니다. 최근 방문순으로 최대 200개 브라우저를 표시합니다.";
+  status.textContent="갱신 완료 · 회원 "+fmt(membersAll.length)+"계정 · 비회원 "+
+   fmt(verifiedGuests.length)+"브라우저 (최근 각 200건까지)";
  }catch(error){
-  if(ticket!==generation)return;
-  status.textContent="통계를 불러오지 못했습니다: "+String(error.message||error);
-  console.warn("Visitor admin statistics error:",error);
- }finally{
-  if(ticket===generation)button.disabled=false;
- }
+  if(id!==generation)return;
+  status.textContent="통계 조회 실패: "+String(error.message||error)+" · 관리자 계정을 확인하고 다시 시도해 주세요.";
+  console.warn("SIA SPACE visitor dashboard error",error);
+ }finally{if(id===generation)button.disabled=false;}
 }
+guest.tab.addEventListener("click",()=>selectTab("guest"));
+member.tab.addEventListener("click",()=>selectTab("member"));
 button.addEventListener("click",refresh);
 document.addEventListener("sia:auth",refresh);
+document.addEventListener("sia:visitor-counted",()=>{if(isAdmin())void refresh();});
+selectTab("guest");
 if(isAdmin())refresh();
-window.SIA_VISITOR_ADMIN={refresh};
+window.SIA_VISITOR_ADMIN={refresh,selectTab};
 })();
