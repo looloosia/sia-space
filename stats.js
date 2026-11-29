@@ -28,38 +28,77 @@ function visitorId() {
   }
 }
 
+
+const sentModes=new Set();
+let recording=false;
+let retryNeeded=false;
 async function countVisit() {
-  if (!config.supabaseUrl || !config.supabasePublishableKey) {
-    render("조회수 준비 중");
-    return;
+ if(recording)return;
+ if(!config.supabaseUrl || !config.supabasePublishableKey){
+  render("조회수 준비 중");return;
+ }
+ const identity=window.SIA_IDENTITY;
+ if(!identity)return; // Auth is still being resolved; do not mislabel a member as a guest.
+
+ const mode=identity.user?.id ? "member" : "guest";
+ const key=mode==="member" ? "member:"+identity.user.id : "guest";
+ if(sentModes.has(key))return;
+ const auth=window.SIA_SUPABASE?.auth;
+ let token="";
+ if(mode==="member"){
+  try{
+   const {data,error}=await auth.getSession();
+   if(error || !data.session?.access_token){
+    console.warn("Member visit tracking skipped: session token unavailable.");
+    retryNeeded=true;return;
+   }
+   token=data.session.access_token;
+  }catch(error){
+   console.warn("Member visit tracking session error:",error);
+   retryNeeded=true;return;
   }
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 12000);
-  try {
-    const response = await fetch(config.supabaseUrl.replace(/\/$/, "") + "/functions/v1/site-visits", {
-      method: "POST",
-      headers: {
-        "content-type": "application/json",
-        "apikey": config.supabasePublishableKey
-      },
-      body: JSON.stringify({ visitorId: visitorId() }),
-      signal: controller.signal
-    });
-    if (!response.ok) throw new Error("HTTP " + response.status);
-    const result = await response.json();
-    if (!Number.isSafeInteger(result.total) || !Number.isSafeInteger(result.today)) {
-      throw new Error("잘못된 조회수 응답");
-    }
-    const total = result.total.toLocaleString("ko-KR");
-    const today = result.today.toLocaleString("ko-KR");
-    render("누적 조회수 " + total, "오늘 " + today + "회 · 같은 브라우저 하루 한 번 집계");
-    if (footer) footer.textContent = "누적 조회수 " + total + " · 오늘 " + today;
-  } catch (error) {
-    render("조회수 일시 중단", "조회수 서버에 연결할 수 없습니다.");
-    console.warn("SIA SPACE 조회수 오류:", error);
-  } finally {
-    clearTimeout(timer);
+ }
+ if(recording)return;
+ recording=true;
+ const controller=new AbortController();
+ const timer=setTimeout(()=>controller.abort(),12000);
+ try{
+  const response=await fetch(config.supabaseUrl.replace(/\/$/,"")+"/functions/v1/site-visits",{
+   method:"POST",
+   headers:{
+    "content-type":"application/json",
+    "apikey":config.supabasePublishableKey,
+    ...(token?{authorization:"Bearer "+token}:{})
+   },
+   body:JSON.stringify({visitorId:visitorId(),visitMode:mode}),
+   signal:controller.signal
+  });
+  if(!response.ok)throw Error("HTTP "+response.status);
+  const result=await response.json();
+  if(!Number.isSafeInteger(result.total)||!Number.isSafeInteger(result.today)){
+   throw Error("잘못된 조회수 응답");
   }
+  sentModes.add(key);
+  retryNeeded=false;
+  const total=result.total.toLocaleString("ko-KR");
+  const today=result.today.toLocaleString("ko-KR");
+  render("누적 조회수 "+total,"오늘 "+today+"회 · 같은 브라우저 하루 한 번 집계");
+  if(footer)footer.textContent="누적 조회수 "+total+" · 오늘 "+today;
+  document.dispatchEvent(new Event("sia:visitor-counted"));
+ }catch(error){
+  retryNeeded=true;
+  render("조회수 일시 중단","조회수 서버에 연결할 수 없습니다.");
+  console.warn("SIA SPACE 조회수 오류:",error);
+ }finally{
+  recording=false;clearTimeout(timer);
+ }
 }
-countVisit();
+
+document.addEventListener("sia:auth",()=>{void countVisit();});
+window.addEventListener("focus",()=>{
+ if(retryNeeded&&window.SIA_IDENTITY)void countVisit();
+});
+if(window.SIA_IDENTITY)void countVisit();
+// A slow authentication request should not classify its user as a guest.
+// The public counter starts once the backend resolves identity.
 })();
