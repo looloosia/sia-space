@@ -337,3 +337,21 @@ SQL 마이그레이션 파일: supabase/community-feature.sql — 실제 프로�
 - 기존 공개 조회수는 브라우저당 하루 한 번으로 유지합니다. 회원과 비회원 세션 기록은 서로 다른 방식이므로 공개 누적 조회수와 단순 합산하지 않습니다.
 - 운영 DB migration: supabase/separate-member-guest-visitor-stats.sql; Edge Function: supabase/functions/site-visits/index.ts; 브라우저: stats.js, visitor-admin.js.
 - 비공개 통계 접근은 관리자에게만 허용합니다. 일반 회원·비회원의 DB 읽기 및 임의 입력 방지 테스트를 마쳤습니다. 웹 브라우저를 통한 실제 회원 방문 종단간 테스트는 아직 완료하지 않았습니다.
+
+
+## 2026-11-29 · 방문자별 유입 경로 / 유입처별 방문 통계
+
+회원과 비회원(익명) 방문자 모두에 대해 **첫 유입 경로**와 **최근 유입 경로**를 관리자 통계에 추가했습니다. 각 탭 하단에는 **유입 출처별 방문 횟수** 막대 목록이 있습니다. 방문 횟수는 기존 통계와 동일하게 30분 이상 간격의 방문 세션에서만 집계합니다. 새로고침을 반복해도 한 세션을 중복으로 세지 않습니다.
+
+- Referrer: 방문자의 브라우저가 제공한 `document.referrer`에서 **호스트 도메인만** 추출하고, SIA SPACE 자체에서 넘어온 경우에는 출처 없음으로 처리합니다.
+- UTM: `utm_source` 한 항목만 별도로 전달합니다. UTM 출처가 있으면 그 값을 우선 사용합니다. `utm_campaign`, `utm_term` 또는 URL 전체를 수집하지 않습니다.
+- 분류: 네이버, 구글, 인스타그램, 카카오톡, 유튜브, 페이스북, X, 틱톡, 빙 및 다른 정상 도메인. 직접 방문과 리퍼러를 숨긴 방문은 모두 **'직접 방문·출처 불명'**으로 표시합니다.
+- 회원: 인증된 Supabase 계정 ID별로 처음 확인된 출처와 마지막 확인된 출처 표시.
+- 비회원: 익명 브라우저 해시별로 처음 확인된 출처와 마지막 확인된 출처 표시. 기존 회원 여부 미분류 방문의 유입 출처는 추정하지 않습니다.
+- 개인정보: 서버에는 원본 브라우저 UUID, IP 주소, 검색어, 상세 방문 경로, 전체 referrer URL, GPS 위치 정보를 저장하지 않습니다. 관리자만 관련 테이블과 집계 뷰를 조회할 수 있습니다.
+- 데이터베이스: `site_member_visit_stats.first_source/last_source`, `site_visitor_stats.first_source/last_source`, `site_visit_sources`, `site_visit_source_summary`. 신규 RLS/뷰 변경 내용은 `supabase/visit-referrer-attribution.sql`에 기록.
+- Edge Function: `supabase/functions/site-visits/index.ts` 서버에서 출처를 정규화하고 회원 JWT를 검증한 뒤 세션 ID당 1개 경로만 기록합니다.
+- 프런트엔드: `stats.js`는 출처 도메인 및 UTM source만 전달하며, `visitor-admin.js`는 방문자별 첫/최근 출처와 회원·비회원 각각의 경로별 방문 세션 수를 표시합니다.
+- **기존 방문 출처는 복원할 수 없습니다.** 배포된 다음의 접속부터 기록합니다. Referrer 정보가 전달되지 않는 브라우저·앱에서는 직접 방문과 출처 불명이 구분되지 않습니다.
+- 배포: 운영 Supabase DB 마이그레이션과 site-visits Edge Function v4를 반영하고 GitHub Pages 정적 파일을 수정했습니다.
+- 검증: 서버 도메인·UTM 분류 예제 테스트, 회원·비회원별 경로 목록 UI 모의 실행, 관리자/일반회원/비로그인 RLS 및 집계 뷰 접근 제한 SQL 트랜잭션 테스트, 정적 JS/DOM/HTML 검사를 통과했습니다. 실제 여러 기기에서의 최종 방문 경로 수집은 아직 종단간 검증하지 않았습니다.
