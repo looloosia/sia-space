@@ -43,6 +43,92 @@ async function makeDailyKey(secret: string, date: string, visitorId: string) {
   return [...bytes].map(byte => byte.toString(16).padStart(2, "0")).join("");
 }
 
+
+// The daily HMAC keys stored since Nov 17, 2026 are not linkable by themselves.
+// When the *same browser* returns with its stored UUID, derive prior daily
+// hashes on the server and match them without storing the plaintext UUID.
+const LEGACY_FIRST_DAY = "2026-11-17";
+const LEGACY_LAST_DAY = "2026-11-29";
+const SESSION_GAP_MS = 30 * 60 * 1000;
+type ServiceClient = ReturnType<typeof createClient>;
+
+function priorDays() {
+  const items: string[] = [];
+  const end = new Date(LEGACY_LAST_DAY + "T00:00:00Z").getTime();
+  const start = new Date(LEGACY_FIRST_DAY + "T00:00:00Z").getTime();
+  for (let time = start; time <= end; time += 86400000)
+    items.push(new Date(time).toISOString().slice(0, 10));
+  return items;
+}
+async function findEarlierDays(admin: ServiceClient, secret: string, visitorId: string) {
+  const candidates = await Promise.all(
+    priorDays().map(async date => ({ date, key: await makeDailyKey(secret, date, visitorId) }))
+  );
+  const expected = new Map(candidates.map(pair => [pair.key, pair.date]));
+  const { data, error } = await admin.from("site_visit_days")
+    .select("visited_on,visitor_key")
+    .in("visitor_key", candidates.map(item => item.key));
+  if (error) throw error;
+  return (data ?? []).filter(row => expected.get(row.visitor_key) === row.visited_on)
+    .map(row => String(row.visited_on));
+}
+async function rememberAnonymousBrowser(
+  admin: ServiceClient, secret: string, visitorId: string, today: string
+) {
+  const browserKey = await makeDailyKey(secret, "browser", visitorId);
+  const now = new Date(), nowIso = now.toISOString();
+  const { data: previous, error: previousError } = await admin.from("site_visitor_stats")
+    .select("visitor_key,first_seen,visit_sessions,last_session_at")
+    .eq("visitor_key", browserKey).maybeSingle();
+  if (previousError) throw previousError;
+
+  // Existing daily records are recovered only on a browser's first return.
+  // For unreturned historical browsers, identity across dates remains unknown.
+  let recoveredDates: string[] = [];
+  if (!previous) {
+    recoveredDates = await findEarlierDays(admin, secret, visitorId);
+    const initialDates = [...new Set([...recoveredDates, today])].sort();
+    const { error: createError } = await admin.from("site_visitor_stats").upsert({
+      visitor_key: browserKey,
+      first_seen: initialDates[0],
+      last_seen: today,
+      visit_days: initialDates.length,
+      visit_sessions: 1,
+      last_session_at: nowIso,
+      updated_at: nowIso,
+    }, { onConflict: "visitor_key", ignoreDuplicates: true });
+    if (createError) throw createError;
+  }
+  const days = [...new Set([...recoveredDates, today])];
+  const { error: dayError } = await admin.from("site_visitor_days").upsert(
+    days.map(date => ({ visitor_key: browserKey, visited_on: date })),
+    { onConflict: "visitor_key,visited_on", ignoreDuplicates: true }
+  );
+  if (dayError) throw dayError;
+
+  const { count, error: countError } = await admin.from("site_visitor_days")
+    .select("visited_on", { count: "exact", head: true })
+    .eq("visitor_key", browserKey);
+  if (countError) throw countError;
+
+  const lastSession = previous ? new Date(previous.last_session_at).getTime() : NaN;
+  const nextSession = previous && Number.isFinite(lastSession) &&
+    now.getTime() - lastSession >= SESSION_GAP_MS;
+  const sessionCount = previous
+    ? Number(previous.visit_sessions ?? 1) + (nextSession ? 1 : 0)
+    : 1;
+  const { error: updateError } = await admin.from("site_visitor_stats")
+    .update({
+      first_seen: previous?.first_seen ?? days.slice().sort()[0],
+      last_seen: today,
+      visit_days: Math.max(1, count ?? 1),
+      visit_sessions: sessionCount,
+      last_session_at: nextSession || !previous ? nowIso : previous.last_session_at,
+      updated_at: nowIso,
+    }).eq("visitor_key", browserKey);
+  if (updateError) throw updateError;
+}
+
 Deno.serve(async (request: Request) => {
   if (request.method === "OPTIONS") {
     return new Response(null, { status: 204, headers: corsHeaders });
@@ -71,6 +157,14 @@ Deno.serve(async (request: Request) => {
       .upsert({ visited_on: day, visitor_key: digest },
         { onConflict: "visited_on,visitor_key", ignoreDuplicates: true });
     if (inserted.error) throw inserted.error;
+
+    // The public counter must remain functional even if private visitor
+    // statistics encounter a temporary error.
+    try {
+      await rememberAnonymousBrowser(admin, key, visitorId, day);
+    } catch (statsError) {
+      console.error("Anonymous visitor statistics unavailable:", String(statsError));
+    }
 
     const [all, today] = await Promise.all([
       admin.from("site_visit_days").select("visitor_key", { head: true, count: "exact" }),
