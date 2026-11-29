@@ -3,8 +3,8 @@
 const $=id=>document.getElementById(id);
 const panel=$("visitorStatsPanel"),button=$("reloadVisitorStats"),status=$("visitorStatsStatus");
 const overview=$("visitorStatsOverview"),historical=$("visitorLegacySummary");
-const guest={tab:$("visitorGuestTab"),panel:$("visitorGuestPanel"),summary:$("visitorStatsSummary"),list:$("visitorStatsList")};
-const member={tab:$("visitorMemberTab"),panel:$("visitorMemberPanel"),summary:$("visitorMemberSummary"),list:$("visitorMemberList")};
+const guest={tab:$("visitorGuestTab"),panel:$("visitorGuestPanel"),summary:$("visitorStatsSummary"),list:$("visitorStatsList"),sources:$("visitorGuestSources")};
+const member={tab:$("visitorMemberTab"),panel:$("visitorMemberPanel"),summary:$("visitorMemberSummary"),list:$("visitorMemberList"),sources:$("visitorMemberSources")};
 if(!panel||!button||!status||!overview||!historical||Object.values(guest).some(x=>!x)||Object.values(member).some(x=>!x))return;
 let generation=0;
 const isAdmin=()=>Boolean(window.SIA_IDENTITY?.admin),fmt=n=>Number(n||0).toLocaleString("ko-KR");
@@ -35,6 +35,12 @@ function row(data,type,profiles){
  identity.append(el("span","","최초 방문 "+String(data.first_seen||"-")));
  r.append(identity,cell("방문 횟수",fmt(data.visit_sessions)+"회"),
   cell("방문 일수",fmt(data.visit_days)+"일"),cell("최근 방문",String(data.last_seen||"-")));
+ const source=el("div","visitor-stat-sources");
+ source.append(
+  el("span","","첫 유입: "+String(data.first_source&&data.first_source!=="기록 없음"?data.first_source:"기록 없음")),
+  el("span","","최근 유입: "+String(data.last_source&&data.last_source!=="기록 없음"?data.last_source:"기록 없음"))
+ );
+ r.append(source);
  return r;
 }
 function selectTab(name){
@@ -47,11 +53,31 @@ function selectTab(name){
 }
 function clear(){
  generation++;button.disabled=false;
- for(const t of [guest,member]){t.summary.replaceChildren();t.list.replaceChildren();}
+ for(const t of [guest,member]){t.summary.replaceChildren();t.list.replaceChildren();t.sources.replaceChildren();}
  overview.replaceChildren();
  historical.textContent="관리자 로그인 후 확인할 수 있습니다.";
  status.textContent="관리자 로그인 후 확인할 수 있습니다.";
 }
+function renderSources(target,items,type){
+ const rows=items.filter(row=>row.visitor_type===type).sort((a,b)=>Number(b.visits)-Number(a.visits));
+ target.replaceChildren();
+ if(!rows.length){
+  target.append(el("p","visitor-stats-empty","아직 유입 경로가 기록되지 않았습니다. 새 방문부터 집계됩니다."));
+  return;
+ }
+ const max=Math.max(1,Number(rows[0].visits||1));
+ for(const row of rows){
+  const item=el("div","visitor-source-row");
+  const title=el("div","visitor-source-label");
+  title.append(el("span","",row.source_label||"직접 방문·출처 불명"),
+   el("strong","",fmt(row.visits)+"회"));
+  const track=el("div","visitor-source-track");
+  const fill=el("div","visitor-source-fill");
+  fill.style.width=Math.max(2,Math.min(100,Number(row.visits||0)/max*100)).toFixed(1)+"%";
+  track.append(fill);item.append(title,track);target.append(item);
+ }
+}
+
 function renderGroup(target,rows,profiles,label){
  const days=rows.reduce((sum,r)=>sum+Number(r.visit_days||0),0);
  const visits=rows.reduce((sum,r)=>sum+Number(r.visit_sessions||0),0);
@@ -67,16 +93,18 @@ async function refresh(){
  const id=++generation;button.disabled=true;
  status.textContent="회원·비회원 방문 통계를 확인하는 중입니다…";
  try{
-  const [members,guests,profiles,legacy]=await Promise.all([
+  const [members,guests,profiles,legacy,referrers]=await Promise.all([
    client.from("site_member_visit_stats")
-    .select("member_id,first_seen,last_seen,visit_days,visit_sessions,updated_at")
+    .select("member_id,first_seen,last_seen,visit_days,visit_sessions,first_source,last_source,updated_at")
     .order("updated_at",{ascending:false}).limit(200),
    client.from("site_visitor_stats")
-    .select("visitor_key,first_seen,last_seen,visit_days,visit_sessions,guest_confirmed,updated_at")
+    .select("visitor_key,first_seen,last_seen,visit_days,visit_sessions,first_source,last_source,guest_confirmed,updated_at")
     .order("updated_at",{ascending:false}).limit(200),
    client.from("member_profiles").select("id,display_name,member_level,is_admin").limit(500),
    client.from("site_visit_legacy_summary")
-    .select("first_day,last_day,unclassified_daily_visits").eq("id",1).maybeSingle()
+    .select("first_day,last_day,unclassified_daily_visits").eq("id",1).maybeSingle(),
+   client.from("site_visit_source_summary")
+    .select("visitor_type,source_label,visits").order("visits",{ascending:false}).limit(100)
   ]);
   if(id!==generation||!isAdmin())return;
   if(members.error)throw Error("회원 통계: "+members.error.message);
@@ -88,6 +116,15 @@ async function refresh(){
   overview.replaceChildren(metric("회원 방문 계정",membersAll.length),metric("비회원 방문 브라우저",verifiedGuests.length));
   renderGroup(member,membersAll,names,"로그인 회원");
   renderGroup(guest,verifiedGuests,names,"익명 브라우저");
+  if(referrers.error){
+   guest.sources.replaceChildren(el("p","visitor-stats-empty","유입 경로 통계를 불러오지 못했습니다."));
+   member.sources.replaceChildren(el("p","visitor-stats-empty","유입 경로 통계를 불러오지 못했습니다."));
+   console.warn("SIA SPACE referral summary error",referrers.error);
+  }else{
+   const referralRows=Array.isArray(referrers.data)?referrers.data:[];
+   renderSources(guest.sources,referralRows,"guest");
+   renderSources(member.sources,referralRows,"member");
+  }
   historical.replaceChildren(
    el("strong","","과거 방문 기록 (로그인 여부 미분류)"),
    el("p","","기존 "+fmt(legacy.data?.unclassified_daily_visits||0)+"건 ("+
