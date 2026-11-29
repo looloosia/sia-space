@@ -101,7 +101,7 @@ function attributionLabel(payload: Record<string, unknown>): string {
   if(host==="tiktok.com"||host.endsWith(".tiktok.com"))return "틱톡";
   if(host==="x.com"||host==="t.co"||host==="twitter.com")return "X(트위터)";
   if(host==="bing.com"||host.endsWith(".bing.com"))return "빙";
-  return host;
+  return host.slice(0,80);
 }
 
 async function recordAttribution(
