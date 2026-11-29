@@ -73,12 +73,12 @@ async function findEarlierDays(admin: ServiceClient, secret: string, visitorId: 
     .map(row => String(row.visited_on));
 }
 async function rememberAnonymousBrowser(
-  admin: ServiceClient, secret: string, visitorId: string, today: string
+  admin: ServiceClient, secret: string, visitorId: string, today: string, confirmedGuest: boolean
 ) {
   const browserKey = await makeDailyKey(secret, "browser", visitorId);
   const now = new Date(), nowIso = now.toISOString();
   const { data: previous, error: previousError } = await admin.from("site_visitor_stats")
-    .select("visitor_key,first_seen,visit_sessions,last_session_at")
+    .select("visitor_key,first_seen,visit_sessions,last_session_at,guest_confirmed")
     .eq("visitor_key", browserKey).maybeSingle();
   if (previousError) throw previousError;
 
@@ -94,6 +94,7 @@ async function rememberAnonymousBrowser(
       last_seen: today,
       visit_days: initialDates.length,
       visit_sessions: 1,
+      guest_confirmed: confirmedGuest,
       last_session_at: nowIso,
       updated_at: nowIso,
     }, { onConflict: "visitor_key", ignoreDuplicates: true });
@@ -123,9 +124,45 @@ async function rememberAnonymousBrowser(
       last_seen: today,
       visit_days: Math.max(1, count ?? 1),
       visit_sessions: sessionCount,
+      guest_confirmed: confirmedGuest || Boolean(previous?.guest_confirmed),
       last_session_at: nextSession || !previous ? nowIso : previous.last_session_at,
       updated_at: nowIso,
     }).eq("visitor_key", browserKey);
+  if (updateError) throw updateError;
+}
+
+
+async function rememberSignedInMember(admin: ServiceClient, memberId: string, today: string) {
+  const now = new Date(), iso = now.toISOString();
+  const { data: old, error: readError } = await admin.from("site_member_visit_stats")
+    .select("member_id,first_seen,visit_sessions,last_session_at")
+    .eq("member_id", memberId).maybeSingle();
+  if (readError) throw readError;
+  if (!old) {
+    const { error } = await admin.from("site_member_visit_stats").upsert({
+      member_id: memberId, first_seen: today, last_seen: today,
+      visit_days: 1, visit_sessions: 1, last_session_at: iso, updated_at: iso
+    }, { onConflict: "member_id", ignoreDuplicates: true });
+    if (error) throw error;
+  }
+  const { error: dayError } = await admin.from("site_member_visit_days").upsert({
+    member_id: memberId, visited_on: today
+  }, { onConflict: "member_id,visited_on", ignoreDuplicates: true });
+  if (dayError) throw dayError;
+
+  const { count, error: countError } = await admin.from("site_member_visit_days")
+    .select("visited_on", { count: "exact", head: true }).eq("member_id", memberId);
+  if (countError) throw countError;
+  const prev = old ? new Date(old.last_session_at).getTime() : NaN;
+  const isNewSession = Boolean(old && Number.isFinite(prev) &&
+    now.getTime() - prev >= SESSION_GAP_MS);
+  const { error: updateError } = await admin.from("site_member_visit_stats").update({
+    first_seen: old?.first_seen ?? today,
+    last_seen: today, visit_days: Math.max(1,count??1),
+    visit_sessions: old ? Number(old.visit_sessions||1) + Number(isNewSession) : 1,
+    last_session_at: isNewSession || !old ? iso : old.last_session_at,
+    updated_at: iso
+  }).eq("member_id",memberId);
   if (updateError) throw updateError;
 }
 
@@ -161,9 +198,24 @@ Deno.serve(async (request: Request) => {
     // The public counter must remain functional even if private visitor
     // statistics encounter a temporary error.
     try {
-      await rememberAnonymousBrowser(admin, key, visitorId, day);
+      const mode = String(payload?.visitMode || "");
+      const authorization = request.headers.get("authorization") || "";
+      const token = authorization.match(/^Bearer (.+)$/i)?.[1];
+      if (mode === "member" && token) {
+        // Never trust a user ID supplied in JSON. Verify the JWT with Supabase Auth.
+        const session = await admin.auth.getUser(token);
+        if (session.data.user && !session.error) {
+          await rememberSignedInMember(admin,session.data.user.id,day);
+        } else {
+          console.warn("Member visitor token invalid; public counter retained.");
+        }
+      } else {
+        // Earlier browser clients did not send login state; keep those unknown.
+        const confirmedGuest = mode === "guest" && !token;
+        await rememberAnonymousBrowser(admin,key,visitorId,day,confirmedGuest);
+      }
     } catch (statsError) {
-      console.error("Anonymous visitor statistics unavailable:", String(statsError));
+      console.error("Member/guest visitor statistics unavailable:", String(statsError));
     }
 
     const [all, today] = await Promise.all([
