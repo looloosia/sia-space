@@ -29,6 +29,25 @@ function visitorId() {
 }
 
 
+
+// Record a source at domain level only; no URL paths or search queries.
+function referralInfo(){
+ let referrerHost="";
+ try{
+  const url=new URL(document.referrer);
+  if(url.protocol==="https:"||url.protocol==="http:"){
+   const host=url.hostname.toLowerCase().replace(/^www\./,"");
+   if(host!==location.hostname.toLowerCase().replace(/^www\./,""))referrerHost=host.slice(0,100);
+  }
+ }catch{}
+ let utmSource="";
+ try{
+  utmSource=(new URLSearchParams(location.search).get("utm_source")||"")
+   .trim().toLowerCase().slice(0,45);
+ }catch{}
+ return {referrerHost,utmSource};
+}
+
 const sentModes=new Set();
 let recording=false;
 let retryNeeded=false;
@@ -69,7 +88,7 @@ async function countVisit(allowUnknown=false) {
     "apikey":config.supabasePublishableKey,
     ...(token?{authorization:"Bearer "+token}:{})
    },
-   body:JSON.stringify({visitorId:visitorId(),visitMode:mode}),
+   body:JSON.stringify({visitorId:visitorId(),visitMode:mode,...referralInfo()}),
    signal:controller.signal
   });
   if(!response.ok)throw Error("HTTP "+response.status);
