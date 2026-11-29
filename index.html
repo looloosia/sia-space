@@ -308,6 +308,17 @@
         <button type="button" class="btn small" id="reloadMembers">회원 목록 새로고침</button>
         <div class="stack" id="memberApprovals" style="margin-top:16px"></div>
       </div>
+      <div class="setting-block owner-only" id="visitorStatsPanel">
+        <h3>익명 방문자 통계</h3>
+        <p class="muted">로그인하지 않은 방문자도 브라우저별 익명 식별번호로 구분합니다. 실명·IP 주소·이메일은 수집하지 않습니다. 관리자만 조회할 수 있습니다.</p>
+        <div class="row visitor-stats-actions">
+          <button type="button" class="btn small" id="reloadVisitorStats">방문자 통계 새로고침</button>
+          <span id="visitorStatsStatus" class="section-note" role="status" aria-live="polite">관리자 로그인 후 확인할 수 있습니다.</span>
+        </div>
+        <div id="visitorStatsSummary" class="visitor-stats-summary" aria-live="polite"></div>
+        <div class="visitor-stats-list" id="visitorStatsList"></div>
+        <p class="section-note visitor-stats-note">방문 일수는 하루 한 번 집계한 날짜 수이며, 과거 기록과 연결된 날짜도 포함합니다. 방문 횟수는 이 기능을 시작한 이후 30분 이상 간격으로 방문한 횟수입니다. 같은 사람도 기기·브라우저가 다르면 따로 집계됩니다.</p>
+      </div>
       <div class="setting-block owner-only"><h3>첫 화면 대표 사진</h3><p class="muted">사진을 올리거나 이미지 URL을 입력할 수 있습니다. 아직은 이 브라우저에만 저장됩니다.</p>
         <label class="field">컴퓨터·휴대폰에서 사진 선택<input type="file" id="heroImageFile" accept="image/jpeg,image/png,image/webp,image/avif"></label>
         <label class="field" style="margin-top:12px">이미지 주소로 설정<input type="url" id="heroImageUrl" placeholder="https://..."></label>
@@ -337,14 +348,15 @@
 <footer><a class="brand" href="#home">SIA <span>SPACE</span></a><span id="siteViewCountFooter" aria-live="polite">누적 조회수 집계 중</span><span>© 2026 SIA SPACE</span></footer>
 <div id="toast" class="toast" hidden role="status" aria-live="polite"></div>
 <script src="script.js?v=mobile-20261117" defer></script>
-<link rel="stylesheet" href="enhancements.css?v=image-fit-20261125">
+<link rel="stylesheet" href="enhancements.css?v=visitor-20261129">
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2" defer></script>
 <script src="site-config.js?v=contact-20261117" defer></script>
 <script src="app.js?v=gallery-20261125" defer></script>
 <script src="enhancements.js?v=autosave-20261117" defer></script>
 <script src="backend.js?v=gallery-20261125" defer></script>
 <script src="signup.js" defer></script>
-<script src="stats.js" defer></script>
+<script src="stats.js?v=visitor-20261129" defer></script>
+<script src="visitor-admin.js?v=visitor-20261129" defer></script>
 <script src="access.js?v=records-final-20261125" defer></script>
 <script src="community.js?v=contact-20261117" defer></script>
 <script src="autosave.js?v=gallery-20261125" defer></script>
