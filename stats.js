@@ -32,16 +32,15 @@ function visitorId() {
 const sentModes=new Set();
 let recording=false;
 let retryNeeded=false;
-async function countVisit() {
+async function countVisit(allowUnknown=false) {
  if(recording)return;
  if(!config.supabaseUrl || !config.supabasePublishableKey){
   render("조회수 준비 중");return;
  }
  const identity=window.SIA_IDENTITY;
- if(!identity)return; // Auth is still being resolved; do not mislabel a member as a guest.
-
- const mode=identity.user?.id ? "member" : "guest";
- const key=mode==="member" ? "member:"+identity.user.id : "guest";
+ if(!identity&&!allowUnknown)return; // Avoid mislabeling slow auth as guest.
+ const mode=!identity?"unknown":identity.user?.id?"member":"guest";
+ const key=mode==="member" ? "member:"+identity.user.id : mode;
  if(sentModes.has(key))return;
  const auth=window.SIA_SUPABASE?.auth;
  let token="";
@@ -99,6 +98,7 @@ window.addEventListener("focus",()=>{
  if(retryNeeded&&window.SIA_IDENTITY)void countVisit();
 });
 if(window.SIA_IDENTITY)void countVisit();
-// A slow authentication request should not classify its user as a guest.
-// The public counter starts once the backend resolves identity.
+// If authentication is unavailable, preserve the public counter without
+// guessing that the visitor is signed out. These requests remain unclassified.
+setTimeout(()=>{if(!window.SIA_IDENTITY)void countVisit(true);},7000);
 })();
